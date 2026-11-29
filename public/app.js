@@ -10,11 +10,11 @@ var state = {
   token: localStorage.getItem('wep_token') || null,
   adminToken: localStorage.getItem('wep_admin_token') || null,
   user: null, me: null, wallet: null,
-  lang: localStorage.getItem('wep_lang') || 'en',
+  lang: 'en',
   theme: localStorage.getItem('wep_theme') || 'dark',
   sound: localStorage.getItem('wep_sound') !== '0',
   config: { googleClientId: null, appName: 'Watch & Earn Pro' },
-  adsStatus: null, ad: null, gameCleanup: null,
+  adsStatus: null, ad: null, gameCleanup: null, flow: null,
   notifCount: 0
 };
 
@@ -145,18 +145,14 @@ function refreshNotifBadge() {
     var list = asArray(res, 'notifications');
     state.notifCount = list.filter(function (n) { return !(n.read || n.isRead); }).length;
     var b = el('bell-badge');
-    b.textContent = state.notifCount; b.classList.toggle('hidden', !state.notifCount);
+    if (b) { b.textContent = state.notifCount; b.classList.toggle('hidden', !state.notifCount); }
   }).catch(function () { /* badge is best-effort */ });
 }
 
 /* ---------------- Chrome (nav / theme / lang) ---------------- */
 function syncChrome() {
-  var logged = !!state.token;
-  el('bottomnav').classList.toggle('hidden', !logged || location.hash.indexOf('#/admin') === 0);
-  el('btn-bell').classList.toggle('hidden', !logged);
-  document.querySelectorAll('#bottomnav a').forEach(function (a) {
-    a.classList.toggle('active', location.hash === '#/' + a.getAttribute('data-nav'));
-  });
+  /* Simplified UI: no bottom nav, no bell — nothing to sync. Kept as a safe no-op
+     hook because many views call it. */
 }
 function applyTheme() {
   document.documentElement.setAttribute('data-theme', state.theme);
@@ -170,21 +166,12 @@ function applyLang() {
   document.documentElement.lang = state.lang === 'en' ? 'en' : state.lang;
 }
 function initChrome() {
-  var sel = el('lang-select');
-  (window.LANGS || [{ code: 'en', label: 'English' }]).forEach(function (l) {
-    var o = document.createElement('option');
-    o.value = l.code; o.textContent = l.label; sel.appendChild(o);
-  });
-  sel.value = state.lang;
-  sel.addEventListener('change', function () {
-    state.lang = sel.value; localStorage.setItem('wep_lang', state.lang);
-    applyLang(); route();
-  });
-  el('btn-theme').addEventListener('click', function () {
+  /* Simplified chrome: theme toggle only. Language is fixed to English. */
+  var themeBtn = el('btn-theme');
+  if (themeBtn) themeBtn.addEventListener('click', function () {
     state.theme = state.theme === 'dark' ? 'light' : 'dark';
     localStorage.setItem('wep_theme', state.theme); applyTheme();
   });
-  el('btn-bell').addEventListener('click', function () { location.hash = '#/notifications'; });
   window.addEventListener('hashchange', route);
   applyTheme(); applyLang();
 }
@@ -389,63 +376,502 @@ function coinCard(label, value, wide) {
   return '<div class="coin-card' + (wide ? ' wide' : '') + '"><div class="label">' + coinIc() + ' ' +
     esc(label) + '</div><div class="value">' + fmt(value) + '</div></div>';
 }
+/* ============================================================
+   LEVELS FLOW (owner spec): Ad dekho → 2–3 personal sawal →
+   phir ad → … 2 ads + unke sawal rounds = 1 level complete.
+   Sawal = personal/preference (survey style), koi sahi/galat
+   jawab nahi — koi bhi option chunna = jawab diya.
+   Level badhne par sawal zyada detailed/specific hote hain.
+   Coins SIRF existing /ads/complete flow se milte hain (ad ke
+   baad); sawal sirf aage badhne ka gate hain.
+   ============================================================ */
+var TOTAL_LEVELS = 12;
+var ADS_PER_LEVEL = 2; // level rule: 2 verified ads, each followed by a question round
+
+function questionsPerRound(level) { return level <= 3 ? 2 : 3; }
+
+/* Difficulty = level ke hisaab se sawal kitne detailed hain.
+   tier 0: Level 1–2  — bahut simple (pasandeeda color/khana)
+   tier 1: Level 3–4  — roz-marra ki cheezein (kapde, phone, gaadi)
+   tier 2: Level 5–8  — thode specific (brand, kitni baar, kitne ghante)
+   tier 3: Level 9–12 — sabse detailed (aadat, kharcha, sapne, nazdeeki pasand) */
+function tierForLevel(level) {
+  if (level <= 2) return 0;
+  if (level <= 4) return 1;
+  if (level <= 8) return 2;
+  return 3;
+}
+
+var QUESTION_POOL = [
+  /* ---- tier 0: bahut simple ---- */
+  { tier: 0, q: 'Aapko kaun sa color sabse zyada pasand hai?', opts: ['Laal', 'Neela', 'Hara', 'Kaala'] },
+  { tier: 0, q: 'Aapko kaun sa khana sabse zyada pasand hai?', opts: ['Biryani', 'Pizza', 'Ghar ka khana', 'Chaat'] },
+  { tier: 0, q: 'Aap chai pasand karte ho ya coffee?', opts: ['Chai', 'Coffee', 'Dono', 'Koi nahi'] },
+  { tier: 0, q: 'Aapko kaun sa mausam sabse achha lagta hai?', opts: ['Sardi (Winter)', 'Garmi (Summer)', 'Baarish (Monsoon)', 'Basant (Spring)'] },
+  { tier: 0, q: 'Aapko mithaas mein kya sabse zyada pasand hai?', opts: ['Gulab Jamun', 'Jalebi', 'Ice Cream', 'Chocolate'] },
+  { tier: 0, q: 'Aap din mein kab khana sabse zyada enjoy karte ho?', opts: ['Subah ka nashta', 'Dopahar ka khana', 'Raat ka khana', 'Shaam ka snack'] },
+  { tier: 0, q: 'Aapko kaun sa phal (fruit) sabse pasand hai?', opts: ['Aam', 'Kela', 'Seb', 'Angoor'] },
+  { tier: 0, q: 'Aapko ghoomne ke liye kaun si jagah pasand hai?', opts: ['Pahad', 'Samundar (Beach)', 'Sheher', 'Gaon'] },
+  { tier: 0, q: 'Aapko kaun sa din sabse achha lagta hai?', opts: ['Ravivar (Sunday)', 'Shukravar (Friday)', 'Shanivar (Saturday)', 'Sab din ek jaise'] },
+  { tier: 0, q: 'Aapko peene mein kya sabse pasand hai?', opts: ['Thanda (Cold drink)', 'Nimbu pani', 'Lassi', 'Juice'] },
+  /* ---- tier 1: roz-marra ---- */
+  { tier: 1, q: 'Aapke paas kaun se kapde sabse zyada hain?', opts: ['T-shirt / Shirt', 'Jeans', 'Kurta', 'Traditional kapde'] },
+  { tier: 1, q: 'Aapke paas kaun sa phone hai?', opts: ['Android phone', 'iPhone', 'Purana/basic phone', 'Do phone hain'] },
+  { tier: 1, q: 'Aapke paas kaun si gaadi hai?', opts: ['Bike', 'Scooty', 'Car', 'Koi gaadi nahi'] },
+  { tier: 1, q: 'Aapko kaun sa tyohar sabse zyada pasand hai?', opts: ['Diwali', 'Holi', 'Eid', 'Christmas'] },
+  { tier: 1, q: 'Aapko kaun sa khel (sport) sabse pasand hai?', opts: ['Cricket', 'Football', 'Kabaddi', 'Khel pasand nahi'] },
+  { tier: 1, q: 'Aapko kaisi filmein (movies) pasand hain?', opts: ['Action', 'Comedy', 'Romantic', 'Drama'] },
+  { tier: 1, q: 'Aap subah jaldi uthne wale ho ya raat ko jagna pasand hai?', opts: ['Subah jaldi uthna', 'Raat ko jagna', 'Dono chal jata hai', 'Neend sabse pyari'] },
+  { tier: 1, q: 'Aapko sheher mein rehna pasand hai ya gaon mein?', opts: ['Sheher', 'Gaon', 'Dono achhe hain', 'Chhota kasba'] },
+  { tier: 1, q: 'Aapko kaun sa music sunna pasand hai?', opts: ['Bollywood gaane', 'Punjabi gaane', 'Purane gaane', 'English gaane'] },
+  { tier: 1, q: 'Aapke paas koi pet (paaltu janwar) hai?', opts: ['Kutta', 'Billi', 'Koi pet nahi', 'Pet rakhna chahte hain'] },
+  { tier: 1, q: 'Aap aksar kya pehenna pasand karte ho?', opts: ['Jeans + T-shirt', 'Shirt + Pant', 'Kurta-Pajama', 'Jo saamne aaye'] },
+  { tier: 1, q: 'Aapko safar (travel) ke liye kya pasand hai?', opts: ['Train', 'Bus', 'Apni gaadi', 'Flight'] },
+  /* ---- tier 2: thode specific ---- */
+  { tier: 2, q: 'Aapke phone ka brand kaun sa hai?', opts: ['Samsung', 'Xiaomi / Redmi / Poco', 'Vivo / Oppo / Realme', 'iPhone / OnePlus / doosra'] },
+  { tier: 2, q: 'Aapke paas kul kitne jodi jute (shoes) hain?', opts: ['1–2 jodi', '3–4 jodi', '5 ya zyada', 'Sirf chappal/sandal'] },
+  { tier: 2, q: 'Aap mahine mein kitni baar bahar khana khate ho?', opts: ['Kabhi nahi', '1–2 baar', '3–5 baar', 'Har hafte kai baar'] },
+  { tier: 2, q: 'Aap shopping kahan se karna pasand karte ho?', opts: ['Online (app se)', 'Bazaar / dukaan se', 'Dono', 'Shopping kam karte hain'] },
+  { tier: 2, q: 'Aap roz phone kitne ghante chalate ho?', opts: ['2 ghante se kam', '2–4 ghante', '4–6 ghante', '6 ghante se zyada'] },
+  { tier: 2, q: 'Aap sabse zyada kaun si app use karte ho?', opts: ['WhatsApp', 'YouTube', 'Instagram', 'Facebook'] },
+  { tier: 2, q: 'Aapke paas kitne dost (friends) sabse kareeb hain?', opts: ['1–2', '3–5', 'Bahut saare', 'Dosti kam, family zyada'] },
+  { tier: 2, q: 'Aap apne baal (hair style) kaise rakhte ho?', opts: ['Chhote baal', 'Lambe baal', 'Style wala cut', 'Jaise hain waise'] },
+  { tier: 2, q: 'Aap khana banana jante ho?', opts: ['Haan, achha bana lete hain', 'Thoda bahut', 'Sirf chai/maggi', 'Bilkul nahi'] },
+  { tier: 2, q: 'Aap mahine mein kitni filmein/series dekhte ho?', opts: ['1–2', '3–5', 'Har hafte ek', 'Roz dekhte hain'] },
+  { tier: 2, q: 'Aap zyada kharcha kis par karte ho?', opts: ['Khana', 'Kapde', 'Phone/gadgets', 'Ghoomna'] },
+  { tier: 2, q: 'Aapko kis tarah ke kapdon ka color zyada pasand hai?', opts: ['Halke rang (light)', 'Gehre rang (dark)', 'Safed/kaala classic', 'Rang-birange'] },
+  /* ---- tier 3: sabse detailed ---- */
+  { tier: 3, q: 'Agar aapko 10,000 rupaye mil jayein to pehle kya karoge?', opts: ['Naya phone/gadget', 'Kapde aur shopping', 'Ghar walon ko dunga', 'Bachat (saving) karunga'] },
+  { tier: 3, q: 'Aap paise bachane (saving) mein kaise ho?', opts: ['Har mahine bachat karte hain', 'Kabhi kabhi', 'Kharcha ho jata hai', 'Bachat ki soch rahe hain'] },
+  { tier: 3, q: 'Weekend par aapko kya karna sabse pasand hai?', opts: ['Ghar par aaram', 'Doston ke saath bahar', 'Family ke saath time', 'Ghoomna/phirna'] },
+  { tier: 3, q: 'Aapke sapno ki sabse badi khwahish kya hai?', opts: ['Apna ghar', 'Apni car', 'Videsh yatra', 'Apna business'] },
+  { tier: 3, q: 'Aap apne aap ko kaisa insaan mante ho?', opts: ['Shaant (calm)', 'Mazaakiya (funny)', 'Mehnati', 'Sapne dekhne wala'] },
+  { tier: 3, q: 'Aapko kaam ke liye kya sabse zyada motivate karta hai?', opts: ['Paisa', 'Family', 'Apni pehchan', 'Nayi cheezein seekhna'] },
+  { tier: 3, q: 'Agar aapko ek din ki chhutti mile to kya karoge?', opts: ['Poora din sona', 'Film/series dekhna', 'Ghoomne jana', 'Ghar ke kaam'] },
+  { tier: 3, q: 'Aap apne doston mein kis baat ke liye mashhoor ho?', opts: ['Mazaak/hasane ke liye', 'Madad karne ke liye', 'Salah (advice) dene ke liye', 'Party dene ke liye'] },
+  { tier: 3, q: 'Aapko apne phone mein sabse zyada kya important hai?', opts: ['Camera', 'Battery', 'Speed', 'Badi screen'] },
+  { tier: 3, q: 'Aap aage chal kar kya banna/karna chahte ho?', opts: ['Naukri mein aage badhna', 'Apna kaam/business', 'Content creator banna', 'Abhi socha nahi'] },
+  { tier: 3, q: 'Aap din ka sabse achha waqt kisey mante ho?', opts: ['Subah ki taazi hawa', 'Dopahar ka khana', 'Shaam ki chai', 'Raat ki shaanti'] },
+  { tier: 3, q: 'Aapko tohfe (gift) mein kya milna sabse pasand hai?', opts: ['Paisa', 'Naye kapde', 'Gadget', 'Khana/mithaas'] }
+];
+
+/* ============================================================
+   PROFILE-BASED SAWAL (owner spec): user pehle batata hai wo
+   kya karta hai (student/job/business/kheti/ghar ka kaam) —
+   phir automatic sawal USI ke hisaab se aate hain, general
+   personal sawalon ke saath mix hokar (~aadhe profile wale,
+   aadhe general). Student ke liye class band halka flavour
+   deta hai (kuch sawal sirf kuch bands ke liye hain — `bands`).
+   Tier ka matlab general pool jaisa hi hai: level badhne par
+   sawal zyada detailed hote hain.
+   ============================================================ */
+var OCCUPATIONS = [
+  { key: 'student', label: '🎓 Student (Padhai)' },
+  { key: 'job', label: '💼 Job / Naukri' },
+  { key: 'business', label: '🏪 Business / Apna Kaam' },
+  { key: 'kheti', label: '🌾 Kheti (Farming)' },
+  { key: 'ghar', label: '🏠 Ghar Ka Kaam' },
+  { key: 'other', label: '✨ Kuch Aur' }
+];
+var CLASS_BANDS = [
+  { key: 'c1-5', label: 'Class 1–5' },
+  { key: 'c6-8', label: 'Class 6–8' },
+  { key: 'c9-10', label: 'Class 9–10' },
+  { key: 'c11-12', label: 'Class 11–12' },
+  { key: 'college', label: 'College' }
+];
+
+var OCC_QUESTION_POOLS = {
+  /* ---------- STUDENT ---------- */
+  student: [
+    { tier: 0, q: 'Aapko school mein kaun sa subject sabse zyada pasand hai?', opts: ['Maths', 'Science', 'Hindi', 'English'] },
+    { tier: 0, q: 'Aap school kaise jate ho?', opts: ['Paidal', 'Cycle', 'School bus / van', 'Mummy-papa ke saath'] },
+    { tier: 0, q: 'Aapke tiffin mein sabse pasand kya hota hai?', opts: ['Paratha', 'Sandwich', 'Maggi / pasta', 'Jo ghar se mile'] },
+    { tier: 0, bands: ['c1-5', 'c6-8'], q: 'Bade hokar aap kya banna chahte ho?', opts: ['Teacher', 'Doctor', 'Police', 'Cricketer'] },
+    { tier: 1, q: 'Aapko school mein sabse zyada kya achha lagta hai?', opts: ['Doston ke saath time', 'Khel (games period)', 'Padhai', 'Canteen ka khana'] },
+    { tier: 1, q: 'Aap homework kab karte ho?', opts: ['School se aate hi', 'Shaam ko', 'Raat ko khane ke baad', 'Subah jaldi uthkar'] },
+    { tier: 1, q: 'School/college ke baad aapko sabse pasand kya hai?', opts: ['Khelna', 'Mobile / TV', 'Doston ke saath ghoomna', 'Aaram / sona'] },
+    { tier: 2, q: 'Exam ki taiyari aap kaise karte ho?', opts: ['Roz thoda-thoda padhkar', 'Exam se pehle zor se', 'Doston ke saath group study', 'Sirf class notes se'] },
+    { tier: 2, q: 'Aap roz padhai kitne ghante karte ho (school ke alawa)?', opts: ['1 ghante se kam', '1–2 ghante', '2–4 ghante', '4 ghante se zyada'] },
+    { tier: 2, q: 'Aapko padhai mein sabse mushkil kya lagta hai?', opts: ['Yaad karna', 'Dhyaan (focus) lagana', 'Subah jaldi uthna', 'Homework pura karna'] },
+    { tier: 2, bands: ['c11-12', 'college'], q: 'Aap aage kis line mein jana chahte ho?', opts: ['Science', 'Commerce', 'Arts', 'Abhi decide nahi'] },
+    { tier: 3, bands: ['c6-8', 'c9-10', 'c11-12', 'college'], q: 'Bade hokar aap kya banna chahte ho?', opts: ['Doctor / Engineer', 'Teacher', 'Sarkari naukri', 'Cricketer / creator'] },
+    { tier: 3, bands: ['college'], q: 'College ke baad aapka plan kya hai?', opts: ['Naukri', 'Aage padhai (PG)', 'Sarkari exam ki taiyari', 'Apna kaam / business'] }
+  ],
+  /* ---------- JOB / NAUKRI ---------- */
+  job: [
+    { tier: 0, q: 'Aap kaam par kaise jate ho?', opts: ['Bus / train', 'Apni bike / scooty', 'Paidal', 'Company ki gaadi / cab'] },
+    { tier: 0, q: 'Aapko apne kaam mein sabse achha kya lagta hai?', opts: ['Achhi team', 'Samay par salary', 'Naya seekhna', 'Kaam ka mahaul'] },
+    { tier: 1, q: 'Aapke kaam ki timing kaisi hai?', opts: ['Subah se shaam (9–5 type)', 'Shift wali duty', 'Raat ki shift', 'Samay fix nahi'] },
+    { tier: 1, q: 'Aapko hafte mein chhutti kab milti hai?', opts: ['Ravivar (Sunday)', 'Shanivar–Ravivar', 'Beach hafte mein', 'Chhutti fix nahi'] },
+    { tier: 1, q: 'Kaam ke beech mein aapko sabse zyada kya refresh karta hai?', opts: ['Chai break', 'Doston se baatein', 'Thoda sa walk', 'Mobile dekhna'] },
+    { tier: 2, q: 'Aap apni salary ka sabse bada hissa kis par kharch karte ho?', opts: ['Ghar ka kharcha', 'Kiraya (rent)', 'Bachat / loan EMI', 'Khana aur safar'] },
+    { tier: 2, q: 'Aap salary mein se bachat (saving) kar pate ho?', opts: ['Har mahine pakka', 'Kabhi kabhi', 'Bahut mushkil se', 'Abhi shuru karna hai'] },
+    { tier: 2, q: 'Kaam par boss/team ka mahaul kaisa hai?', opts: ['Bahut achha', 'Theek-thaak', 'Thoda strict', 'Bahut pressure wala'] },
+    { tier: 3, q: 'Aage career mein aap kya chahte ho?', opts: ['Promotion', 'Behtar naukri', 'Apna business shuru karna', 'Yahi kaam aaram se'] },
+    { tier: 3, q: 'Kaam ke baad shaam ko aapko sabse pasand kya hai?', opts: ['Family ke saath time', 'Doston ke saath bahar', 'Akele aaram', 'Kuch naya seekhna'] }
+  ],
+  /* ---------- BUSINESS ---------- */
+  business: [
+    { tier: 0, q: 'Aapka business/kaam kis cheez ka hai?', opts: ['Dukaan (shop)', 'Khana / hotel / dhaba', 'Online kaam', 'Service (repair, salon aadi)'] },
+    { tier: 0, q: 'Aapke yahan sabse zyada graahak (customer) kab aate hain?', opts: ['Subah', 'Dopahar', 'Shaam', 'Raat'] },
+    { tier: 1, q: 'Grahak sabse zyada payment kaise karte hain?', opts: ['Online (UPI)', 'Cash', 'Dono barabar', 'Udhaar bhi chalta hai'] },
+    { tier: 1, q: 'Aapki dukaan/kaam kitne baje khulta hai?', opts: ['Subah 7–8 baje', '9–10 baje', 'Dopahar ko', 'Samay fix nahi'] },
+    { tier: 2, q: 'Tyohar (festival) season mein aapki sale kaisi rehti hai?', opts: ['Bahut badh jati hai', 'Thodi badhti hai', 'Waise hi rehti hai', 'Kam ho jati hai'] },
+    { tier: 2, q: 'Business mein sabse badi dikkat kya aati hai?', opts: ['Grahak kam aana', 'Paise / udhaar fasna', 'Saaman mehenga hona', 'Staff ki dikkat'] },
+    { tier: 2, q: 'Aap apne business ki mashhoori (advertising) kaise karte ho?', opts: ['WhatsApp / status', 'Board / banner', 'Sirf pehchan se', 'Online social media'] },
+    { tier: 3, q: 'Aage business ko lekar aapka sapna kya hai?', opts: ['Badi dukaan / dusri shaakha', 'Online sale badhana', 'Naya kaam shuru karna', 'Yahi aaram se chalana'] },
+    { tier: 3, q: 'Aapke hisaab se achhe business ke liye sabse zaroori kya hai?', opts: ['Grahak ki seva', 'Sahi daam', 'Saaman ki quality', 'Mehnat aur samay'] }
+  ],
+  /* ---------- KHETI (FARMING) ---------- */
+  kheti: [
+    { tier: 0, q: 'Aapke khet mein abhi kaun si fasal hai?', opts: ['Gehun', 'Dhaan (chawal)', 'Ganna', 'Sabzi / dalhan'] },
+    { tier: 0, q: 'Aapko kheti mein sabse achha kya lagta hai?', opts: ['Khuli hawa aur hariyali', 'Apne samay ka kaam', 'Fasal pakne ki khushi', 'Parivar ke saath kaam'] },
+    { tier: 1, q: 'Is baar baarish kaisi hui hai aapke yahan?', opts: ['Bahut achhi', 'Theek-thaak', 'Kam hui', 'Zyada hokar nuksaan'] },
+    { tier: 1, q: 'Aapke paas kaun se jaanwar hain?', opts: ['Gaay / bhains', 'Bakra / bakri', 'Dono', 'Koi jaanwar nahi'] },
+    { tier: 2, q: 'Aap apni fasal sabse zyada kahan bechte ho?', opts: ['Mandi mein', 'Gaon mein hi', 'Bichauliye ko', 'Seedha dukaan / company ko'] },
+    { tier: 2, q: 'Kheti mein sabse badi dikkat kya aati hai?', opts: ['Baarish kam / zyada', 'Khaad-beej mehenga', 'Keede / bimari', 'Mazdoor milna'] },
+    { tier: 2, q: 'Aap khet mein paani (sinchai) kaise karte ho?', opts: ['Nahar', 'Tube-well / boring', 'Baarish par nirbhar', 'Drip / sprinkler'] },
+    { tier: 3, q: 'Aapko mandi ke bhaav (rate) ki jaankari kaise milti hai?', opts: ['Phone / app se', 'Doosre kisaanon se', 'Mandi jaakar', 'TV / akhbaar se'] },
+    { tier: 3, q: 'Aage kheti ko lekar aap kya sochte ho?', opts: ['Nayi takneek apnana', 'Aur zameen lena', 'Bachche padhai / naukri karein', 'Aise hi chalti rahe'] }
+  ],
+  /* ---------- GHAR KA KAAM ---------- */
+  ghar: [
+    { tier: 0, q: 'Ghar mein khana sabse zyada kaun banata hai?', opts: ['Main khud', 'Mummy / saas', 'Sab milkar', 'Kaam-wali aati hai'] },
+    { tier: 0, q: 'Aapko ghar ke kaam mein sabse pasand kya hai?', opts: ['Khana banana', 'Safai', 'Bachchon ke saath time', 'Koi kaam pasand nahi'] },
+    { tier: 1, q: 'Aap bazaar (sabzi/kirana) kitni baar jate ho?', opts: ['Roz', 'Hafte mein 2–3 baar', 'Hafte mein ek baar', 'Online mangwate hain'] },
+    { tier: 1, q: 'Ghar mein khana sabse zyada kis ki pasand ka banta hai?', opts: ['Bachchon ki', 'Sabki pasand milakar', 'Jo sabzi ghar mein ho', 'Badon ki pasand'] },
+    { tier: 2, q: 'Ghar ke kaam mein sabse zyada samay kis mein jata hai?', opts: ['Khana banana', 'Safai / bartan', 'Kapde dhona', 'Bachchon ki dekhbhal'] },
+    { tier: 2, q: 'Khali samay mein aapko sabse pasand kya hai?', opts: ['TV / serial dekhna', 'Mobile chalana', 'Padosi / doston se baatein', 'Aaram karna'] },
+    { tier: 2, q: 'Aap ghar ke kharche ka hisaab kaise rakhte ho?', opts: ['Dimag mein hi', 'Copy / diary mein', 'Mobile app mein', 'Hisaab nahi rakhte'] },
+    { tier: 3, q: 'Aapko apne liye samay kab milta hai?', opts: ['Subah jaldi', 'Dopahar ko', 'Raat ko sabke sone ke baad', 'Samay hi nahi milta'] },
+    { tier: 3, q: 'Aage aap apne liye kya karna chahte ho?', opts: ['Chhota sa kaam / silai aadi', 'Naya kuch seekhna', 'Bachchon ko padhana', 'Abhi socha nahi'] }
+  ]
+  /* 'other' (Kuch Aur) ke liye alag pool nahi — sirf general sawal aate hain. */
+};
+
+/* Random sawal chuno: level ke tier se (kabhi kabhi ek tier neeche se bhi mix),
+   ek level ke andar dohraaye nahi jate (usedIds — 'g<i>' = general pool,
+   'o<i>' = occupation pool). Agar user ka profile hai to round ke ~aadhe
+   sawal uske kaam wale pool se aate hain, baaki general pool se.
+   profile na mile to khud loadProfile() se le lo (guarded). */
+function pickQuestions(level, count, usedIds, profile) {
+  var tier = tierForLevel(level);
+  var prof = profile || null;
+  if (!prof && typeof loadProfile === 'function') {
+    try { prof = loadProfile(); } catch (e) { prof = null; }
+  }
+  function tierOk(itemTier) {
+    return itemTier === tier || (tier > 0 && itemTier === tier - 1 && Math.random() < 0.35);
+  }
+  function shuffled(item) {
+    // options ka order bhi random rakho taaki pattern na bane
+    var opts = item.opts.slice();
+    for (var i = opts.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = opts[i]; opts[i] = opts[j]; opts[j] = tmp;
+    }
+    return { q: item.q, opts: opts };
+  }
+  var gen = [];
+  QUESTION_POOL.forEach(function (item, i) {
+    if (tierOk(item.tier) && usedIds.indexOf('g' + i) === -1) gen.push({ key: 'g' + i, item: item });
+  });
+  var occ = [];
+  var occPool = (prof && prof.occupation && OCC_QUESTION_POOLS[prof.occupation]) || [];
+  occPool.forEach(function (item, i) {
+    if (!tierOk(item.tier)) return;
+    // student ke band-wale sawal sirf usi band ke liye (band na ho to sab chalega)
+    if (item.bands && prof.classBand && item.bands.indexOf(prof.classBand) === -1) return;
+    if (usedIds.indexOf('o' + i) === -1) occ.push({ key: 'o' + i, item: item });
+  });
+  var picks = [];
+  function take(list, n) {
+    while (n > 0 && list.length && picks.length < count) {
+      var idx = Math.floor(Math.random() * list.length);
+      var c = list.splice(idx, 1)[0];
+      usedIds.push(c.key);
+      picks.push(shuffled(c.item));
+      n--;
+    }
+  }
+  take(occ, occ.length ? Math.ceil(count / 2) : 0); // ~aadhe sawal profile se
+  take(gen, count - picks.length);                  // baaki general se
+  take(occ, count - picks.length);                  // general kam pade to profile se bharo
+  // dono ka order mix kar do taaki profile/general ka pattern na dikhe
+  for (var k = picks.length - 1; k > 0; k--) {
+    var m = Math.floor(Math.random() * (k + 1));
+    var t2 = picks[k]; picks[k] = picks[m]; picks[m] = t2;
+  }
+  return picks;
+}
+
+/* ---------- Level progress (per user, localStorage) ---------- */
+function progressKey() {
+  var u = (state.me && state.me.user) || state.user || {};
+  return 'wep_progress_' + (u.userId || u.id || u.mobile || 'guest');
+}
+function loadProgress() {
+  try {
+    var p = JSON.parse(localStorage.getItem(progressKey()) || 'null');
+    if (p && p.unlocked >= 1) return { unlocked: Math.min(p.unlocked, TOTAL_LEVELS), ads: p.ads || {} };
+  } catch (e) { /* fresh start */ }
+  return { unlocked: 1, ads: {} };
+}
+function saveProgress(p) {
+  try { localStorage.setItem(progressKey(), JSON.stringify(p)); } catch (e) { /* storage optional */ }
+}
+
+/* ---------- User profile (per user, localStorage) ----------
+   Ek baar poochha jata hai: aap kya karte ho? Student ho to
+   kaun si class? Yahi profile automatic sawalon ko personal
+   banata hai (pickQuestions). Levels screen se badal sakte ho. */
+function profileKey() {
+  var u = (state.me && state.me.user) || state.user || {};
+  return 'wep_profile_' + (u.userId || u.id || u.mobile || 'guest');
+}
+function loadProfile() {
+  try {
+    var p = JSON.parse(localStorage.getItem(profileKey()) || 'null');
+    if (p && p.occupation) return p;
+  } catch (e) { /* no profile yet */ }
+  return null;
+}
+function saveProfile(p) {
+  try { localStorage.setItem(profileKey(), JSON.stringify(p)); } catch (e) { /* storage optional */ }
+}
+function profileLabel(p) {
+  if (!p) return 'Profile';
+  var occ = OCCUPATIONS.filter(function (o) { return o.key === p.occupation; })[0];
+  var s = occ ? occ.label : p.occupation;
+  if (p.occupation === 'student' && p.classBand) {
+    var band = CLASS_BANDS.filter(function (b) { return b.key === p.classBand; })[0];
+    if (band) s += ' • ' + band.label;
+  }
+  return s;
+}
+
+/* ---------- Profile step: Aap kya karte ho? ---------- */
+function vProfile() {
+  view('<div class="card center"><p class="muted">' + esc(t('loading')) + '</p></div>');
+  refreshMe().then(function (res) {
+    if (!res) { if (!state.token) location.hash = '#/login'; return; }
+    profileStepOccupation();
+  });
+}
+function profileStepOccupation() {
+  var btns = OCCUPATIONS.map(function (o) {
+    return '<button class="btn opt-btn" data-occ="' + o.key + '">' + esc(o.label) + '</button>';
+  }).join('');
+  var existing = loadProfile();
+  view(
+    '<div class="card">' +
+      '<h1 class="center" style="margin:6px 0">👤 Pehle Apne Baare Mein Batao</h1>' +
+      '<p class="muted center">Sawal aapke hisaab se automatic aayenge.</p>' +
+      '<h2 class="center" style="margin:14px 0">Aap kya karte ho?</h2>' +
+      '<div class="opt-grid">' + btns + '</div>' +
+      (existing ? '<p class="center" style="margin-top:14px"><a class="link-btn" href="#/home">← Wapas (bina badle)</a></p>' : '') +
+    '</div>'
+  );
+  document.querySelectorAll('[data-occ]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var occ = b.getAttribute('data-occ');
+      if (occ === 'student') { profileStepClass(); return; }
+      saveProfile({ occupation: occ });
+      toast('✔ Profile set ho gaya!');
+      location.hash = '#/home';
+    });
+  });
+}
+function profileStepClass() {
+  var btns = CLASS_BANDS.map(function (b) {
+    return '<button class="btn opt-btn" data-band="' + b.key + '">' + esc(b.label) + '</button>';
+  }).join('');
+  view(
+    '<div class="card">' +
+      '<h1 class="center" style="margin:6px 0">🎓 Padhai</h1>' +
+      '<h2 class="center" style="margin:14px 0">Aap kaun si class mein padhte ho?</h2>' +
+      '<div class="opt-grid">' + btns + '</div>' +
+      '<p class="center" style="margin-top:14px"><button id="btn-prof-back" class="link-btn">← Peeche</button></p>' +
+    '</div>'
+  );
+  document.querySelectorAll('[data-band]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      saveProfile({ occupation: 'student', classBand: b.getAttribute('data-band') });
+      toast('✔ Profile set ho gaya!');
+      location.hash = '#/home';
+    });
+  });
+  el('btn-prof-back').addEventListener('click', profileStepOccupation);
+}
+function balanceOf(res) {
+  var w = (res && res.wallet) || (state.me && state.me.wallet) || {};
+  return w.totalCoins != null ? w.totalCoins : (w.availableCoins || 0);
+}
+function balanceHeader(res) {
+  return '<div class="coin-grid"><div class="coin-card wide"><div class="label">' + coinIc() + ' ' +
+    esc(t('total_coins')) + '</div><div class="value">' + fmt(balanceOf(res)) + '</div></div></div>';
+}
+
+/* ---------- 2. Home = Levels screen ---------- */
 function vHome() {
   view('<div class="card center"><p class="muted">' + esc(t('loading')) + '</p></div>');
   refreshMe().then(function (res) {
     if (!res) { if (!state.token) location.hash = '#/login'; return; }
-    var u = res.user || {}, w = res.wallet || {};
-    var initial = esc((u.name || 'U').trim().charAt(0).toUpperCase());
+    if (!loadProfile()) { location.hash = '#/profile'; return; }
+    var u = res.user || {};
+    var prog = loadProgress();
+    var tiles = '';
+    for (var lv = 1; lv <= TOTAL_LEVELS; lv++) {
+      var locked = lv > prog.unlocked;
+      var done = lv < prog.unlocked;
+      tiles += '<button class="level-tile' + (locked ? ' locked' : '') + (done ? ' done' : '') + '"' +
+        (locked ? ' disabled' : '') + ' data-level="' + lv + '">' +
+        '<span class="level-num">' + (locked ? '🔒' : lv) + '</span>' +
+        '<span class="level-name">Level ' + lv + '</span>' +
+        '<span class="level-sub">' + (done ? '✔ Ho gaya' : locked ? 'Band hai' : 'Khelo →') + '</span></button>';
+    }
     view(
-      '<div class="hero"><div class="profile-chip">' +
-        '<div class="avatar">' + initial + '</div>' +
-        '<div><div class="muted" style="color:#d9ccff">' + esc(t('welcome')) + ',</div>' +
-        '<h1 style="margin:0">' + esc(u.name || u.mobile || '') + '</h1>' +
-        '<div class="small" style="color:#d9ccff">' + esc(t('user_id')) + ': ' + esc(u.userId || u.id || '') + '</div></div>' +
-      '</div></div>' +
-      '<div class="coin-grid">' +
-        coinCard(t('total_coins'), w.totalCoins, true) +
-        coinCard(t('available_coins'), w.availableCoins) +
-        coinCard(t('pending_coins'), w.pendingCoins) +
-        coinCard(t('today_earned'), res.todayEarned) +
-        coinCard(t('approved_coins'), w.approvedCoins) +
+      balanceHeader(res) +
+      '<div class="card center">' +
+        '<h2 style="margin:4px 0">🎯 Apna Level Chuno</h2>' +
+        '<p class="muted" style="margin:4px 0">Ad dekho → sawalon ke jawab do → coins kamao.<br>' +
+        'Har level mein ' + ADS_PER_LEVEL + ' ad aur unke sawal hain. Level badhega to sawal aur interesting honge!</p>' +
+        '<p style="margin:6px 0"><b>' + esc(u.name || u.mobile || '') + '</b></p>' +
       '</div>' +
-      '<div class="action-grid">' +
-        '<a class="action-btn primary" href="#/ads"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="m10 9 5 3-5 3z" fill="currentColor" stroke="none"/></svg>' + esc(t('watch_ads_btn')) + '</a>' +
-        '<a class="action-btn" href="#/games"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12h4M8 10v4M15 13h.01M18 11h.01"/><path d="M17.3 5H6.7a4.7 4.7 0 0 0-4.6 5.6l1.2 5.6A3 3 0 0 0 7.6 18L9 15.5h5l1.4 2.5a3 3 0 0 0 4.3-1.8l1.2-5.6A4.7 4.7 0 0 0 17.3 5z"/></svg>' + esc(t('mini_games_btn')) + '</a>' +
-        '<a class="action-btn" href="#/wallet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></svg>' + esc(t('wallet_btn')) + '</a>' +
-        '<a class="action-btn" href="#/refer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>' + esc(t('refer_btn')) + '</a>' +
-      '</div>' +
-      '<div class="card"><h3>🪙 ' + esc(t('ads_title')) + '</h3>' +
-      '<p class="muted">' + esc(t('ad_finished_watch')) + '</p>' +
-      '<a class="btn btn-gold btn-big" href="#/ads">' + esc(t('watch_ad_now')) + '</a></div>'
+      '<div class="level-grid">' + tiles + '</div>' +
+      '<div class="center" style="margin:14px 0"><button id="btn-profile" class="link-btn">👤 ' +
+        esc(profileLabel(loadProfile())) + ' — Profile Badlo</button></div>' +
+      '<div class="center" style="margin:14px 0"><button id="btn-logout" class="link-btn">' + esc(t('logout')) + '</button></div>'
     );
+    var pb = el('btn-profile');
+    if (pb) pb.addEventListener('click', function () { location.hash = '#/profile'; });
+    document.querySelectorAll('.level-tile').forEach(function (b) {
+      b.addEventListener('click', function () {
+        location.hash = '#/play/' + b.getAttribute('data-level');
+      });
+    });
+    var lo = el('btn-logout');
+    if (lo) lo.addEventListener('click', function () {
+      api('/auth/logout', { method: 'POST', body: {} }).catch(function () {}).finally(function () { logout(); });
+    });
   });
+}
+
+/* ---------- 3. Play: Ad → Sawal → Ad … ---------- */
+function vPlay(level) {
+  level = Math.max(1, Math.min(TOTAL_LEVELS, Number(level) || 1));
+  var prog = loadProgress();
+  if (level > prog.unlocked) { toast('Ye level abhi band hai — pehle wala level pura karo.'); location.hash = '#/home'; return; }
+  if (!state.flow || state.flow.level !== level) {
+    state.flow = { level: level, adsDone: prog.ads[level] || 0, usedQ: [], questions: null, qIndex: 0 };
+  }
+  var f = state.flow;
+  view('<div class="card center"><p class="muted">' + esc(t('loading')) + '</p></div>');
+  Promise.all([refreshMe(), api('/ads/status').catch(function () { return null; })]).then(function (r) {
+    var res = r[0], s = r[1];
+    if (!res) { if (!state.token) location.hash = '#/login'; return; }
+    if (!loadProfile()) { location.hash = '#/profile'; return; }
+    if (s) state.adsStatus = s;
+    var remaining = s ? (s.remainingToday != null ? s.remainingToday : Math.max(0, (s.dailyLimit || 0) - (s.watchedToday || 0))) : 0;
+    var canWatch = !!(s && s.adsEnabled && remaining > 0);
+    view(
+      balanceHeader(res) +
+      '<div class="card center">' +
+        '<h1 style="margin:4px 0">🎯 Level ' + level + '</h1>' +
+        '<p class="muted">Ad ' + (f.adsDone + 1) + ' / ' + ADS_PER_LEVEL + ' — ad dekho, phir ' +
+          questionsPerRound(level) + ' sawalon ke jawab do.</p>' +
+        (s && s.sandboxMode ? '<p><span class="chip chip-gold">' + esc(t('test_mode_badge')) + '</span></p>' : '') +
+        (s && !s.adsEnabled ? '<p class="error-text">' + esc(t('ads_not_live')) + ' ' + esc(s.message || '') + '</p>' : '') +
+        (s && s.adsEnabled && remaining <= 0 ? '<p class="error-text">' + esc(s.message || 'Aaj ki limit khatam. Kal phir aana.') + '</p>' : '') +
+        '<button id="btn-watch" class="btn btn-gold btn-big" ' + (canWatch ? '' : 'disabled') + '>▶ ' +
+          esc(t('watch_ad_now')) + ' • ' + coinIc() + ' ' + fmt(s ? s.coinsPerAd : 2) + '</button>' +
+        '<p style="margin-top:12px"><a class="link-btn" href="#/home">← Levels par wapas</a></p>' +
+      '</div>'
+    );
+    var btn = el('btn-watch');
+    if (btn) btn.addEventListener('click', function () { f.phase = 'ad'; startAd(); });
+  });
+}
+
+/* Ad ke coins claim hone ke BAAD sawal shuru hote hain (gate). */
+function beginQuestions() {
+  var f = state.flow;
+  if (!f) { location.hash = '#/home'; return; }
+  f.questions = pickQuestions(f.level, questionsPerRound(f.level), f.usedQ, loadProfile());
+  f.qIndex = 0;
+  if (!f.questions.length) { finishRound(); return; }
+  vQuestion();
+}
+function vQuestion() {
+  var f = state.flow, item = f.questions[f.qIndex];
+  var optsHtml = item.opts.map(function (o, i) {
+    return '<button class="btn opt-btn" data-opt="' + i + '">' + esc(o) + '</button>';
+  }).join('');
+  view(
+    balanceHeader(state.me) +
+    '<div class="card">' +
+      '<p class="muted center" style="margin:2px 0">Level ' + f.level + ' • Sawal ' + (f.qIndex + 1) + ' / ' + f.questions.length + '</p>' +
+      '<h2 class="center" style="margin:10px 0 16px">' + esc(item.q) + '</h2>' +
+      '<div class="opt-grid">' + optsHtml + '</div>' +
+      '<p class="muted center small" style="margin-top:12px">Jo sach hai wahi chuno — koi jawab galat nahi hai.</p>' +
+    '</div>'
+  );
+  document.querySelectorAll('.opt-btn').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('.opt-btn').forEach(function (x) { x.disabled = true; });
+      b.classList.add('opt-picked');
+      setTimeout(function () {
+        f.qIndex++;
+        if (f.qIndex < f.questions.length) vQuestion();
+        else finishRound();
+      }, 350);
+    });
+  });
+}
+function finishRound() {
+  var f = state.flow;
+  f.adsDone++;
+  f.questions = null;
+  var prog = loadProgress();
+  if (f.adsDone >= ADS_PER_LEVEL) {
+    // Level complete → agla level kholo
+    prog.ads[f.level] = 0;
+    if (f.level >= prog.unlocked && f.level < TOTAL_LEVELS) prog.unlocked = f.level + 1;
+    saveProgress(prog);
+    var next = f.level + 1;
+    state.flow = null;
+    view(
+      balanceHeader(state.me) +
+      '<div class="card center">' +
+        '<h1>🎉 Level ' + f.level + ' Pura!</h1>' +
+        '<p class="muted">Badhaai ho! Aapne is level ke saare ad aur sawal pure kar liye.</p>' +
+        (next <= TOTAL_LEVELS
+          ? '<a class="btn btn-gold btn-big" href="#/play/' + next + '">▶ Level ' + next + ' Khelo</a>'
+          : '<p><b>Aapne saare level pure kar liye! 🏆</b></p>') +
+        '<p style="margin-top:12px"><a class="link-btn" href="#/home">← Levels par wapas</a></p>' +
+      '</div>'
+    );
+  } else {
+    prog.ads[f.level] = f.adsDone;
+    saveProgress(prog);
+    view(
+      balanceHeader(state.me) +
+      '<div class="card center">' +
+        '<h1>✔ Sawal Pure!</h1>' +
+        '<p class="muted">Ab agla ad dekho — Level ' + f.level + ' ka ad ' + (f.adsDone + 1) + ' / ' + ADS_PER_LEVEL + '.</p>' +
+        '<button id="btn-next-ad" class="btn btn-gold btn-big">▶ Agla Ad Dekho</button>' +
+        '<p style="margin-top:12px"><a class="link-btn" href="#/home">← Levels par wapas</a></p>' +
+      '</div>'
+    );
+    el('btn-next-ad').addEventListener('click', function () { vPlay(f.level); });
+  }
 }
 
 /* ---------- 3. Watch Ads ---------- */
 function vAds() {
-  view('<div class="card center"><p class="muted">' + esc(t('loading')) + '</p></div>');
-  api('/ads/status').then(function (s) {
-    state.adsStatus = s;
-    var remaining = s.remainingToday != null ? s.remainingToday : Math.max(0, (s.dailyLimit || 0) - (s.watchedToday || 0));
-    var canWatch = s.adsEnabled && remaining > 0;
-    view(
-      '<h1>📺 ' + esc(t('ads_title')) + '</h1>' +
-      (s.sandboxMode ? '<p><span class="chip chip-gold">' + esc(t('test_mode_badge')) + '</span></p>' : '') +
-      '<div class="card">' +
-        '<div class="kv"><span>' + esc(t('provider')) + '</span><b>' + esc(s.provider || '—') + '</b></div>' +
-        '<div class="kv"><span>' + esc(t('coins_per_ad')) + '</span><b>' + coinIc() + ' ' + fmt(s.coinsPerAd) + '</b></div>' +
-        '<div class="kv"><span>' + esc(t('watched_today')) + '</span><b>' + fmt(s.watchedToday) + ' / ' + fmt(s.dailyLimit) + '</b></div>' +
-        '<div class="kv"><span>' + esc(t('remaining_today')) + '</span><b>' + fmt(remaining) + '</b></div>' +
-        (s.message ? '<p class="muted" style="margin-top:10px">' + esc(s.message) + '</p>' : '') +
-        (!s.adsEnabled ? '<p class="error-text">' + esc(t('ads_not_live')) + ' ' + esc(s.message || '') + '</p>' : '') +
-        '<button id="btn-watch" class="btn btn-gold btn-big" ' + (canWatch ? '' : 'disabled') + ' style="margin-top:12px">▶ ' +
-          esc(t('watch_ad_now')) + ' • ' + coinIc() + ' ' + fmt(s.coinsPerAd) + '</button>' +
-      '</div>'
-    );
-    var btn = el('btn-watch');
-    if (btn) btn.addEventListener('click', startAd);
-  }).catch(function (e) { view('<div class="card"><p class="error-text">' + esc(errMsg(e)) + '</p></div>'); });
+  /* Purana alag Ads page hata diya gaya — ad sirf Levels flow ke andar chalte hain. */
+  location.hash = '#/home';
 }
 
 function startAd() {
@@ -542,7 +968,12 @@ function initAdModal() {
           (res.availableCoins != null ? ' (' + t('available_coins') + ': ' + fmt(res.availableCoins) + ')' : '');
         el('ad-claim').classList.add('hidden');
         refreshMe();
-        setTimeout(function () { closeAdPlayer(true); if (location.hash === '#/ads') vAds(); }, 1700);
+        setTimeout(function () {
+          closeAdPlayer(true);
+          // Coins mil gaye (server-verified). Ab sawalon ka round gate hai.
+          if (state.flow) beginQuestions();
+          else if (location.hash === '#/ads') vAds();
+        }, 1700);
       })
       .catch(function (e) {
         el('ad-claim').disabled = false;
@@ -1182,14 +1613,12 @@ function route() {
     vLogin(); syncChrome(); return;
   }
   if (page === 'login' || page === '') { location.hash = '#/home'; return; }
-  var routes = {
-    home: vHome, ads: vAds, games: vGames, wallet: vWallet, withdraw: vWithdraw,
-    refer: vRefer, notifications: vNotifications, support: vSupport, profile: vProfile
-  };
-  if (page === 'game') vGame(parts[1] || '');
-  else if (page === 'policy') vPolicy(parts[1] || 'terms');
-  else if (routes[page]) routes[page]();
-  else vHome();
+  /* Simple user flow only: Levels (home) + Play. Wallet/withdraw/refer/games
+     user UI se hata diye gaye hain — purane links home par bhejte hain. */
+  if (page === 'play') vPlay(parts[1] || '1');
+  else if (page === 'profile') vProfile();
+  else if (page === 'home') vHome();
+  else { location.hash = '#/home'; return; }
   syncChrome();
 }
 
