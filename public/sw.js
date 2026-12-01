@@ -1,6 +1,6 @@
 /* WATCH & EARN PRO — service worker
    Cache-first for the app shell, network-only for /api. */
-var CACHE = 'watch-earn-pro-v3';
+var CACHE = 'watch-earn-pro-v4';
 var SHELL = [
   './',
   './index.html',

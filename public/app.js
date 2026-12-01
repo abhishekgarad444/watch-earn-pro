@@ -731,8 +731,15 @@ function vHome() {
         '<span class="level-name">Level ' + lv + '</span>' +
         '<span class="level-sub">' + (done ? '✔ Ho gaya' : locked ? 'Band hai' : 'Khelo →') + '</span></button>';
     }
+    var curLevel = Math.min(prog.unlocked, TOTAL_LEVELS);
+    var coinsPerAd = (state.adsStatus && state.adsStatus.coinsPerAd) || 2;
     view(
       balanceHeader(res) +
+      '<div class="card center" style="padding:18px 14px">' +
+        '<button id="btn-watch-home" class="btn btn-gold btn-big" style="font-size:1.4rem;padding:24px 20px;box-shadow:0 6px 18px rgba(0,0,0,.25)">▶ WATCH AD DEKHO' +
+        '<br><span style="font-size:1rem;font-weight:600">Level ' + curLevel + ' ka ad • +' + coinsPerAd + ' Coins Kamao</span></button>' +
+        '<p class="muted" style="margin:10px 0 0">Ad dekhte hi coins milenge — phir chhote sawal!</p>' +
+      '</div>' +
       '<div class="card center">' +
         '<h2 style="margin:4px 0">🎯 Apna Level Chuno</h2>' +
         '<p class="muted" style="margin:4px 0">Ad dekho → sawalon ke jawab do → coins kamao.<br>' +
@@ -746,6 +753,8 @@ function vHome() {
     );
     var pb = el('btn-profile');
     if (pb) pb.addEventListener('click', function () { location.hash = '#/profile'; });
+    var wh = el('btn-watch-home');
+    if (wh) wh.addEventListener('click', function () { location.hash = '#/play/' + curLevel; });
     document.querySelectorAll('.level-tile').forEach(function (b) {
       b.addEventListener('click', function () {
         location.hash = '#/play/' + b.getAttribute('data-level');
