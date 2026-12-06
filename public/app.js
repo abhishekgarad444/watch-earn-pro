@@ -151,8 +151,18 @@ function refreshNotifBadge() {
 
 /* ---------------- Chrome (nav / theme / lang) ---------------- */
 function syncChrome() {
-  /* Simplified UI: no bottom nav, no bell — nothing to sync. Kept as a safe no-op
-     hook because many views call it. */
+  /* Bottom nav (2026-12-06 restore): login ke baad dikhao, active tab highlight karo. */
+  var nav = el('bottomnav');
+  if (!nav) return;
+  var page = (location.hash || '#/home').replace(/^#\//, '').split('/')[0] || 'home';
+  var show = !!state.token && page !== 'admin' && page !== 'login';
+  nav.classList.toggle('hidden', !show);
+  if (show) {
+    var key = page === 'play' ? 'ads' : (page === 'game' ? 'games' : page);
+    nav.querySelectorAll('a[data-nav]').forEach(function (a) {
+      a.classList.toggle('active', a.getAttribute('data-nav') === key);
+    });
+  }
 }
 function applyTheme() {
   document.documentElement.setAttribute('data-theme', state.theme);
@@ -1367,6 +1377,7 @@ function vProfile() {
         '<div id="pf-err" class="error-text hidden"></div>' +
         '<button id="btn-pf-save" class="btn btn-gold btn-big">' + esc(t('save')) + '</button></div>' +
       '<div class="card">' +
+        '<a class="btn btn-gold btn-big" href="#/home" style="width:100%;margin-bottom:10px">WATCH AD DEKHO - Home Par Jao</a>' +
         '<a class="btn btn-big" href="#/support" style="width:100%">' + esc(t('support_title')) + '</a>' +
         '<button id="btn-logout" class="btn btn-big" style="width:100%;margin-top:10px">' + esc(t('logout')) + '</button>' +
         '<button id="btn-delete" class="btn btn-danger btn-big" style="margin-top:10px">' + esc(t('delete_account')) + '</button>' +
@@ -1635,6 +1646,14 @@ function route() {
   if (page === 'play') vPlay(parts[1] || '1');
   else if (page === 'profile') vProfile();
   else if (page === 'home') vHome();
+  else if (page === 'ads') vAds();
+  else if (page === 'wallet') vWallet();
+  else if (page === 'withdraw') vWithdraw();
+  else if (page === 'refer') vRefer();
+  else if (page === 'games') vGames();
+  else if (page === 'game') vGame(parts[1]);
+  else if (page === 'support') vSupport();
+  else if (page === 'policy') vPolicy(parts[1]);
   else { location.hash = '#/home'; return; }
   syncChrome();
 }
