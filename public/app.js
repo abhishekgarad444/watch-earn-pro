@@ -883,7 +883,15 @@ function vAds() {
   location.hash = '#/home';
 }
 
+/* Adsterra Smartlink (Abhi ne 2026-12-06 ko diya) - har ad-watch par naye tab me khulta hai,
+   taaki Watch & Earn flow ke andar hi monetisation ho. Flow (session/video/claim) unchanged. */
+var SMARTLINK_URL = 'https://asiafilm.org/4/62e9692007bcbf6121740b240beffffb';
+function openSmartlink() {
+  try { window.open(SMARTLINK_URL, '_blank'); } catch (e) { /* popup blocked - flow phir bhi chalega */ }
+}
+
 function startAd() {
+  openSmartlink(); // click ke gesture ke andar hi kholna zaroori hai (popup blocker se bachne ke liye)
   api('/ads/session', { method: 'POST', body: {} }).then(function (sess) {
     state.ad = {
       sessionId: sess.sessionId, token: sess.token, creative: sess.creative || {},
